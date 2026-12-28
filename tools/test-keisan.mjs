@@ -1,6 +1,6 @@
 // 計算のたしかめ（ブラウザも Firebase もいらない）：node tools/test-keisan.mjs
 // 「OK」が並べばよい。「NG」が出たら js/keisan.js を直す
-import { KINDS, PLACES, placeOf, laborByPlace, fiscalYearOf, fyInfo, inPeriod, fiscalYearsOf, cutMonthOf, cutInfo, cutMonthsOf, uriHours, uriYen, DEFAULT_URI, koteiKey, rateTable, rateFor, net, ninku, laborOf, groupOf, cost, orderDate, jobStats, allJobs, sumOf, companyOf, monthsOf } from "../js/keisan.js";
+import { KINDS, PLACES, placeOf, laborByPlace, fiscalYearOf, fyInfo, inPeriod, fiscalYearsOf, cutMonthOf, cutInfo, cutMonthsOf, uriHours, uriYen, DEFAULT_URI, koteiKey, rateTable, rateFor, net, ninku, laborOf, groupOf, cost, orderDate, jobStats, allJobs, sumOf, companyOf, monthsOf, jutyuInPeriod, jutyuSum, attachUri, uriByMonth, uriJobs } from "../js/keisan.js";
 
 let bad = 0;
 const eq = (name, got, want) => {
@@ -156,6 +156,93 @@ eq("固定の注番のキー", koteiKey("OT26888"), "固定:OT888");
   const l2 = allJobs({ ...base, freeMap: { "固定:MM000": "見本の会社A" } });
   eq("割りあて後はそのお客さん", l2.find(x => x.no === "MM26000").comp, { code: "map", name: "見本の会社A" });
   eq("次の年の注番（MM27000）も同じ割りあて", allJobs({ ...base, rows: [{ d: "2027-01-05", n: "見本A", no: "MM27000", h: { 平日工場: 8 } }], freeMap: { "固定:MM000": "見本の会社A" } })[0].comp.name, "見本の会社A");
+}
+
+// 14) 請求アプリの売上（12/28）：期間は締め日の月で見る
+eq("全期間はぜんぶ", jutyuInPeriod("2026-11", "all"), true);
+eq("締めの月はぴったり", jutyuInPeriod("2026-11", "cut:20:2026-11"), true);
+eq("ちがう締めの月は入らない", jutyuInPeriod("2026-10", "cut:20:2026-11"), false);
+eq("月は締めの月で見る", jutyuInPeriod("2026-11", "2026-11"), true);
+eq("期（10月決算）：2026-11 は fy:2027", jutyuInPeriod("2026-11", "fy:2027", 10), true);
+eq("期（10月決算）：2026-10 は fy:2026", jutyuInPeriod("2026-10", "fy:2027", 10), false);
+eq("月がこわれていたら入らない", jutyuInPeriod("", "2026-11"), false);
+{
+  // 請求：AA26012（注番あり）・注番なし「見本の修理」・AA26030（金額まだ）・結びつかない請求
+  const bills = [
+    { month: "2026-11", ychuban: "AA26012", nnames: [], amount: 300000, name: "見本の架台" },
+    { month: "2026-11", ychuban: "", nnames: ["見本の修理"], amount: 50000, name: "見本の修理" },
+    { month: "2026-11", ychuban: "AA26030", nnames: [], amount: null, name: "金額まだ" },
+    { month: "2026-11", ychuban: "", nnames: [], amount: 80000, name: "注番のない請求" },
+    { month: "2026-10", ychuban: "AA26012", nnames: [], amount: 10000, name: "先月の分" },
+  ];
+  const su = jutyuSum(bills, "cut:20:2026-11");
+  eq("11月20日締めの請求：4件・合計 430,000・金額まだ 1件", [su.n, su.total, su.noAmt], [4, 430000, 1]);
+  eq("請求のキー（注番と、注番なしの件名）", su.bills.map(b => b.keys), [["AA26012"], ["free:見本の修理"], ["AA26030"], []]);
+  eq("全期間なら5件", jutyuSum(bills, "all").n, 5);
+  // 工事：AA26012（原価 100,000）・AB26012（同じ番号・頭2文字ちがい・同じカード。原価 20,000）・注番なし「見本の修理」（原価 60,000）・AA26030（原価 5,000）
+  const mk = (key, no, total) => ({ key, no, name: key.startsWith("free:") ? key.slice(5) : key, s: { total } });
+  const list = [mk("AA26012", "AA26012", 100000), mk("AB26012", "AB26012", 20000), mk("free:見本の修理", "", 60000), mk("AA26030", "AA26030", 5000), mk("CC26001", "CC26001", 1000)];
+  const r = attachUri(list, su, x => (x.no.startsWith("CC") ? "別のお客さん" : "見本のお客さん"));
+  eq("結びついた請求 3件 350,000・結びつかない 1件 80,000", r, { linkedYen: 350000, linkedN: 3, unlinkedYen: 80000, unlinkedN: 1 });
+  eq("AA26012 に請求 300,000。相方 AB26012 の原価もふくめて粗利 180,000", [list[0].uri, list[0].uriKeys, list[0].uriCost, list[0].rieki], [300000, ["AB26012"], 120000, 180000]);
+  eq("AB26012 は相方（請求は AA26012 と一緒）", [list[1].uriN, list[1].uriTwin], [0, "AA26012"]);
+  eq("注番なしは件名で結びつく。粗利 −10,000", [list[2].uri, list[2].rieki], [50000, -10000]);
+  eq("金額まだの請求は 0円で結びつく（件数は数える）", [list[3].uri, list[3].uriN], [0, 1]);
+  eq("関係ない工事には何もつかない", [list[4].uri, list[4].uriN, list[4].uriTwin], [0, 0, ""]);
+  // 相方が別のカードなら結びつけない
+  const list2 = [mk("AA26012", "AA26012", 100000), mk("AB26012", "AB26012", 20000)];
+  attachUri(list2, su, x => x.no);
+  eq("別のカードの同じ番号は相方にしない", [list2[0].uriKeys, list2[1].uriTwin], [[], ""]);
+  // 相方にも自分の請求があるときは、原価を二重に数えない
+  const su2 = jutyuSum([{ month: "2026-11", ychuban: "AA26012", nnames: [], amount: 100 }, { month: "2026-11", ychuban: "AB26012", nnames: [], amount: 200 }], "all");
+  const list3 = [mk("AA26012", "AA26012", 10), mk("AB26012", "AB26012", 20)];
+  attachUri(list3, su2, () => "同じ");
+  eq("どちらにも請求があれば、それぞれ自分の原価だけ", [list3[0].rieki, list3[1].rieki, list3[0].uriKeys, list3[1].uriTwin], [90, 180, [], ""]);
+  eq("くわしい画面に出す請求も、それぞれ自分の分だけ", list3.map(x => x.uriBills.map(b => b.yen)), [[100], [200]]);
+  // 日報がはじまる前の請求は入れない
+  const su6 = jutyuSum(bills, "all", 10, "2026-11");
+  eq("日報がはじまる前の請求（10月の 10,000円）は入れず、件数と金額だけ出す", [su6.n, su6.total, su6.oldN, su6.oldYen], [4, 430000, 1, 10000]);
+  eq("はじまった月の請求は入れる", jutyuSum(bills, "all", 10, "2026-10").n, 5);
+  eq("期間の外の古い請求は、件数にも入れない", jutyuSum(bills, "cut:20:2026-11", 10, "2026-11").oldN, 0);
+  // 請求の注番の工事が、この期間の一覧にないとき：番号が同じでも、ほかのお客さんの工事にはのせない
+  const su4 = jutyuSum([{ month: "2026-11", ychuban: "AA26031", nnames: [], amount: 500 }], "all");
+  const card4 = x => (x.no.startsWith("CC") ? "別のお客さん" : "見本のお客さん");
+  const list4 = [mk("CC26031", "CC26031", 10)];
+  eq("ほかのお客さんの同じ番号には、のせない", [attachUri(list4, su4, card4, "見本のお客さん").unlinkedN, list4[0].uriN], [1, 0]);
+  const list5 = [mk("CC26031", "CC26031", 10), mk("AB26031", "AB26031", 20)];
+  attachUri(list5, su4, card4, "見本のお客さん");
+  eq("同じお客さんのカードの同じ番号には、のせる", list5.map(x => x.uriN), [0, 1]);
+  eq("どのカードか分からなければ、同じ番号でもつながない", attachUri([mk("CC26031", "CC26031", 10)], su4, card4).linkedN, 0);
+}
+
+// 15) 締め月ごとの請求・原価（粗利率のグラフ用。12/28）
+{
+  const t = rateTable(null);
+  const items = [
+    { s: { rows: [{ d: "2026-10-25", h: { 平日工場: 8 } }, { d: "2026-11-20", h: { 平日工場: 4 } }, { d: "2026-11-21", h: { 平日工場: 2 } }], ords: [{ orderedAt: Date.parse("2026-11-05"), seikyu: 10000 }] } },
+    { s: { rows: [], ords: [{ orderedAt: Date.parse("2026-12-01"), nouhin: 3000 }] } },
+  ];
+  const bills = [{ month: "2026-11", yen: 100000 }, { month: "2026-12", yen: 2000 }, { month: "", yen: 999 }];
+  const m = uriByMonth(items, bills, 20, t, "ordered");
+  eq("月の順にならぶ（10/25・11/20 は 11月、11/21 は 12月）", m.map(x => x.ym), ["2026-11", "2026-12"]);
+  eq("11月：請求 100,000・原価 (8+4)×2500＋10,000", [m[0].uri, m[0].cost, m[0].rieki, m[0].pct], [100000, 40000, 60000, 60]);
+  eq("12月：請求 2,000・原価 2×2500＋3,000 → 赤字", [m[1].uri, m[1].cost, m[1].pct], [2000, 8000, -300]);
+  eq("請求がない月は粗利率 null", uriByMonth([{ s: { rows: [{ d: "2026-09-01", h: { 平日工場: 1 } }], ords: [] } }], [], 20, t, "ordered")[0].pct, null);
+  // 16) 粗利の原価を、請求と同じ 21日〜20日 で数える（12/28）
+  const mk2 = (key, rows, ords = []) => ({ key, no: key, name: key, s: { total: 999999, rows, ords } });
+  const h = n => ({ 平日工場: n });
+  const jobs = [
+    mk2("AA26012", [{ d: "2026-10-20", h: h(1) }, { d: "2026-10-21", h: h(8) }, { d: "2026-11-20", h: h(4) }, { d: "2026-12-21", h: h(100) }], [{ orderedAt: Date.parse("2026-10-25"), seikyu: 10000 }]),
+    mk2("AB26012", [{ d: "2026-11-01", h: h(2) }]), mk2("AA26099", [{ d: "2026-11-10", h: h(4) }]), mk2("AB26099", [{ d: "2026-09-01", h: h(8) }]),
+  ];
+  const su = jutyuSum([{ month: "2026-11", ychuban: "AA26012", nnames: [], amount: 100000 }, { month: "2026-11", ychuban: "AA26099", nnames: [], amount: 5000 }], "fy:2027", 10);
+  const v = uriJobs(jobs, su, ym => ym >= "2026-11" && ym <= "2026-12", 20, t, "ordered");
+  eq("10/21 からの原価が入る。10/20 と、まだ請求がない 12/21 からは入らない", v.jobs[0].s.total, 12 * 2500 + 10000);
+  eq("相方の原価も足して粗利", [v.jobs[0].uriCost, v.jobs[0].rieki, v.jobs[0].uriKeys], [45000, 55000, ["AB26012"]]);
+  eq("カードの原価の合計は、工事の原価を1回ずつ", v.cost, 40000 + 5000 + 10000 + 0);
+  eq("原価を数えた締め月", [v.first, v.last], ["2026-11", "2026-11"]);
+  eq("この期間に原価がない相方は、書かない", v.jobs[2].uriKeys, []);
+  eq("もとの工事の原価（1日〜月末）は変えない", jobs[0].s.total, 999999);
 }
 
 console.log(bad ? `\nNG が ${bad} こあります` : "\nぜんぶ OK");
