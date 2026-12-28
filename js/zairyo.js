@@ -35,3 +35,16 @@ export function watchDaicho(cb, onErr) {
   const offs = ["rates", "settei", "freeMap", "groups"].map(k => onValue(ref(db, "daicho/" + k), s => { v[k] = s.val() || {}; emit(); }, onErr));
   return () => offs.forEach(f => f());
 }
+
+/** 手入力の売上を見張る（12/29）。cb({ "YYYY-MM": { お客さんのキー: { yen, name, at, by } } })
+ *  ほかの設定（watchDaicho）とは分けて読む：ルールにまだ無いとき（permission）でも、台帳のほかの所は動くように */
+export function watchUriage(cb, onErr) {
+  return onValue(ref(db, "daicho/uriage"), s => cb(s.val() || {}), onErr);
+}
+
+/** 請求の一覧を見張る（12/29。請求アプリに入っていないお客さんの、請求書・検収通知書の金額）
+ *  cb([{ id, ym:"YYYY-MM", code:頭2文字（なければ ""）, name:お客さん, title:件名, yen:税抜, job:注番（keisan.js の saleMonths）, doc:書類の種類, date:書類の日付, src:"mail"|"hand", chk:たしかめる理由（あれば、まだ数えない） }]) */
+export function watchSeikyu(cb, onErr) {
+  return onValue(ref(db, "daicho/seikyu"), s => cb(Object.entries(s.val() || {}).map(([id, b]) => ({ id, ...b, yen: Number(b && b.yen) || 0, job: String((b && b.job) || ""), chk: String((b && b.chk) || "") }))
+    .filter(b => /^\d{4}-\d{2}$/.test(b.ym))), onErr);
+}
